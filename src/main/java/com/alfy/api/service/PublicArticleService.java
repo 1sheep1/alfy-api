@@ -98,7 +98,11 @@ public class PublicArticleService {
     /** 首页只读取后台配置了首页展示位的已发布新闻，避免把普通列表内容误展示到首页。 */
     public List<ArticleListItemResponse> listHomeArticles(int limit) {
         int resultLimit = Math.max(1, Math.min(limit, 12));
+        // 列表接口无需读取大字段 content_html，降低 DB 与内存开销。
         List<Article> articles = new ArrayList<>(articleMapper.selectList(new LambdaQueryWrapper<Article>()
+                .select(Article::getId, Article::getSlug, Article::getTitle, Article::getSummary,
+                        Article::getContentText, Article::getCoverMediaId, Article::getSourcePublishedAt,
+                        Article::getPublishedAt, Article::getHomeSlot, Article::getHomeSortOrder)
                 .eq(Article::getStatus, PUBLISHED)
                 .isNotNull(Article::getHomeSlot)));
         articles.sort(Comparator
@@ -128,17 +132,17 @@ public class PublicArticleService {
         if (article == null) {
             throw new BusinessException(ErrorCode.NOT_FOUND, "文章不存在或尚未发布");
         }
-        List<ArticleMediaResponse> media = mediaByArticle(article.getId());
-        Map<String, String> urlByStorageKey = media.stream().collect(Collectors.toMap(
-                mediaItem -> mediaStorageKey(mediaItem.id()),
-                ArticleMediaResponse::url,
-                (first, ignored) -> first
-        ));
-        Map<Long, String> urlByMediaId = media.stream().collect(Collectors.toMap(
-                ArticleMediaResponse::id,
-                ArticleMediaResponse::url,
-                (first, ignored) -> first
-        ));
+        ArticleMediaBundle mediaBundle = mediaBundleByArticle(article.getId());
+        List<ArticleMediaResponse> media = mediaBundle.responses();
+        Map<String, String> urlByStorageKey = new HashMap<>();
+        Map<Long, String> urlByMediaId = new HashMap<>();
+        for (ArticleMediaResponse mediaItem : media) {
+            urlByMediaId.putIfAbsent(mediaItem.id(), mediaItem.url());
+            MediaAsset asset = mediaBundle.assetsById().get(mediaItem.id());
+            if (asset != null && asset.getStorageKey() != null && !asset.getStorageKey().isBlank()) {
+                urlByStorageKey.putIfAbsent(asset.getStorageKey(), mediaItem.url());
+            }
+        }
         return new ArticleDetailResponse(
                 article.getId(), article.getSlug(), article.getTitle(), summaryOf(article),
                 article.getCoverMediaId() == null ? null : mediaUrl(article.getCoverMediaId()),
@@ -147,32 +151,6 @@ public class PublicArticleService {
                 categoriesByArticle(List.of(article)).getOrDefault(article.getId(), List.of()), media,
                 new SeoMetaResponse(article.getSeoTitle(), article.getSeoDescription(), article.getSeoKeywords())
         );
-    }
-
-    /** 仅在媒体确实属于至少一篇已发布文章时返回，供 Controller 下载文件。 */
-    public MediaAsset getPublicMedia(Long mediaId) {
-        MediaAsset media = mediaAssetMapper.selectById(mediaId);
-        if (media == null || !belongsToPublishedArticle(mediaId)) {
-            throw new BusinessException(ErrorCode.NOT_FOUND, "媒体资源不存在或尚未公开");
-        }
-        return media;
-    }
-
-    private boolean belongsToPublishedArticle(Long mediaId) {
-        if (articleMapper.selectCount(new LambdaQueryWrapper<Article>()
-                .eq(Article::getCoverMediaId, mediaId)
-                .eq(Article::getStatus, PUBLISHED)) > 0) {
-            return true;
-        }
-        List<ArticleMedia> relations = articleMediaMapper.selectList(
-                new LambdaQueryWrapper<ArticleMedia>().eq(ArticleMedia::getMediaId, mediaId));
-        if (relations.isEmpty()) {
-            return false;
-        }
-        Set<Long> articleIds = relations.stream().map(ArticleMedia::getArticleId).collect(Collectors.toSet());
-        return articleMapper.selectCount(new LambdaQueryWrapper<Article>()
-                .in(Article::getId, articleIds)
-                .eq(Article::getStatus, PUBLISHED)) > 0;
     }
 
     private Set<Long> categoryAndDescendantIds(String categoryCode) {
@@ -281,23 +259,26 @@ public class PublicArticleService {
         return result;
     }
 
-    private List<ArticleMediaResponse> mediaByArticle(Long articleId) {
+    private ArticleMediaBundle mediaBundleByArticle(Long articleId) {
         List<ArticleMedia> relations = articleMediaMapper.selectList(new LambdaQueryWrapper<ArticleMedia>()
                 .eq(ArticleMedia::getArticleId, articleId)
                 .orderByAsc(ArticleMedia::getSortOrder)
                 .orderByAsc(ArticleMedia::getId));
         if (relations.isEmpty()) {
-            return List.of();
+            return new ArticleMediaBundle(List.of(), Map.of());
         }
         Map<Long, MediaAsset> mediaById = mediaAssetMapper.selectBatchIds(
                         relations.stream().map(ArticleMedia::getMediaId).collect(Collectors.toSet()))
                 .stream()
                 .collect(Collectors.toMap(MediaAsset::getId, media -> media));
-        return relations.stream()
+        List<ArticleMediaResponse> responses = relations.stream()
                 .map(relation -> toMediaResponse(mediaById.get(relation.getMediaId()), relation))
                 .filter(media -> media != null)
                 .toList();
+        return new ArticleMediaBundle(responses, mediaById);
     }
+
+    private record ArticleMediaBundle(List<ArticleMediaResponse> responses, Map<Long, MediaAsset> assetsById) { }
 
     private List<ArticleCategoryResponse> toCategoryTree(List<ArticleCategory> categories) {
         Map<Long, List<ArticleCategory>> childrenByParent = categories.stream()
@@ -350,11 +331,6 @@ public class PublicArticleService {
                     .replace("src='" + placeholder + "'", "src='" + entry.getValue() + "'");
         }
         return result;
-    }
-
-    private String mediaStorageKey(Long mediaId) {
-        MediaAsset media = mediaAssetMapper.selectById(mediaId);
-        return media == null ? "" : media.getStorageKey();
     }
 
     private static String mediaUrl(Long mediaId) {

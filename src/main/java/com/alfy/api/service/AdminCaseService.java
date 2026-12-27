@@ -61,7 +61,15 @@ public class AdminCaseService {
                 .and(keyword != null && !keyword.isBlank(), q -> q.like(CaseProject::getTitle, keyword).or().like(CaseProject::getSlug, keyword))
                 .orderByDesc(CaseProject::getIsFeatured).orderByAsc(CaseProject::getSortOrder).orderByDesc(CaseProject::getUpdatedAt));
         Page<AdminCaseResponse> response = new Page<>(result.getCurrent(), result.getSize(), result.getTotal());
-        response.setRecords(result.getRecords().stream().map(this::toResponse).toList()); return response;
+        List<CaseProject> records = result.getRecords();
+        Map<Long, List<Long>> productsByCase = productIdsByCases(records);
+        Map<Long, List<Long>> scenesByCase = sceneIdsByCases(records);
+        response.setRecords(records.stream()
+                .map(item -> toResponse(item,
+                        productsByCase.getOrDefault(item.getId(), List.of()),
+                        scenesByCase.getOrDefault(item.getId(), item.getSceneId() == null ? List.of() : List.of(item.getSceneId()))))
+                .toList());
+        return response;
     }
     public AdminCaseResponse get(Long id) { return toResponse(require(id)); }
     @Transactional public AdminCaseResponse create(AdminCaseUpsertRequest r, AdminPrincipal p) {
@@ -110,5 +118,26 @@ public class AdminCaseService {
     private Long resolveCategoryId(AdminCaseUpsertRequest r) { if (r.categoryId() != null) return r.categoryId(); if (r.sceneId() == null) throw new BusinessException(ErrorCode.BAD_REQUEST, "请选择案例分类"); ApplicationScene scene = applicationSceneMapper.selectById(r.sceneId()); if (scene == null) throw new BusinessException(ErrorCode.BAD_REQUEST, "所属应用场景不存在"); CaseCategory category = caseCategoryMapper.selectOne(new LambdaQueryWrapper<CaseCategory>().eq(CaseCategory::getSlug, scene.getSlug())); if (category == null) throw new BusinessException(ErrorCode.BAD_REQUEST, "旧场景尚未迁移为案例分类"); return category.getId(); }
     private void assertVersion(Long requested, Long actual) { if (requested == null || !requested.equals(actual)) throw new BusinessException(ErrorCode.CONFLICT, "案例已被其他管理员修改，请刷新后重试"); }
     private CaseProject require(Long id) { CaseProject item = caseProjectMapper.selectById(id); if (item == null) throw new BusinessException(ErrorCode.NOT_FOUND, "案例不存在"); return item; }
-    private AdminCaseResponse toResponse(CaseProject x) { return new AdminCaseResponse(x.getId(), x.getCategoryId(), x.getSceneId(), x.getTitle(), x.getSlug(), x.getClientName(), x.getLocation(), x.getSummary(), x.getBackground(), x.getCustomerNeed(), x.getSolution(), x.getImplementation(), x.getResultSummary(), x.getContentHtml(), x.getCoverMediaId(), Integer.valueOf(1).equals(x.getIsFeatured()), Integer.valueOf(1).equals(x.getHomePinned()), x.getSortOrder(), x.getStatus(), x.getSeoTitle(), x.getSeoDescription(), x.getSeoKeywords(), x.getPublishedAt(), x.getVersion(), productIds(x.getId()), sceneIds(x.getId(), x.getSceneId())); }
+    private Map<Long, List<Long>> productIdsByCases(List<CaseProject> cases) {
+        if (cases.isEmpty()) return Map.of();
+        Set<Long> caseIds = cases.stream().map(CaseProject::getId).collect(Collectors.toSet());
+        Map<Long, List<Long>> result = new java.util.HashMap<>();
+        for (ProductCaseRel rel : productCaseRelMapper.selectList(
+                new LambdaQueryWrapper<ProductCaseRel>().in(ProductCaseRel::getCaseId, caseIds).orderByAsc(ProductCaseRel::getSortOrder))) {
+            result.computeIfAbsent(rel.getCaseId(), ignored -> new java.util.ArrayList<>()).add(rel.getProductId());
+        }
+        return result;
+    }
+    private Map<Long, List<Long>> sceneIdsByCases(List<CaseProject> cases) {
+        if (cases.isEmpty()) return Map.of();
+        Set<Long> caseIds = cases.stream().map(CaseProject::getId).collect(Collectors.toSet());
+        Map<Long, List<Long>> result = new java.util.HashMap<>();
+        for (CaseSceneRel rel : caseSceneRelMapper.selectList(
+                new LambdaQueryWrapper<CaseSceneRel>().in(CaseSceneRel::getCaseId, caseIds).orderByAsc(CaseSceneRel::getSortOrder))) {
+            result.computeIfAbsent(rel.getCaseId(), ignored -> new java.util.ArrayList<>()).add(rel.getSceneId());
+        }
+        return result;
+    }
+    private AdminCaseResponse toResponse(CaseProject x) { return toResponse(x, productIds(x.getId()), sceneIds(x.getId(), x.getSceneId())); }
+    private AdminCaseResponse toResponse(CaseProject x, List<Long> products, List<Long> scenes) { return new AdminCaseResponse(x.getId(), x.getCategoryId(), x.getSceneId(), x.getTitle(), x.getSlug(), x.getClientName(), x.getLocation(), x.getSummary(), x.getBackground(), x.getCustomerNeed(), x.getSolution(), x.getImplementation(), x.getResultSummary(), x.getContentHtml(), x.getCoverMediaId(), Integer.valueOf(1).equals(x.getIsFeatured()), Integer.valueOf(1).equals(x.getHomePinned()), x.getSortOrder(), x.getStatus(), x.getSeoTitle(), x.getSeoDescription(), x.getSeoKeywords(), x.getPublishedAt(), x.getVersion(), products, scenes); }
 }
