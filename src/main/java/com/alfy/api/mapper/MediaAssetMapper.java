@@ -59,6 +59,18 @@ public interface MediaAssetMapper extends BaseMapper<MediaAsset> {
                 SELECT COUNT(*) FROM home_section
                     WHERE deleted = 0
                       AND (image_media_id = #{mediaId} OR mobile_media_id = #{mediaId})
+                UNION ALL
+                SELECT COUNT(*) FROM team_member
+                    WHERE deleted = 0 AND photo_media_id = #{mediaId}
+                UNION ALL
+                SELECT COUNT(*) FROM base_facility
+                    WHERE deleted = 0 AND image_media_id = #{mediaId}
+                UNION ALL
+                SELECT COUNT(*) FROM seo_global_setting
+                    WHERE deleted = 0 AND default_og_media_id = #{mediaId}
+                UNION ALL
+                SELECT COUNT(*) FROM seo_route_setting
+                    WHERE deleted = 0 AND og_media_id = #{mediaId}
             ) media_references
             """)
     long countActiveReferences(Long mediaId);

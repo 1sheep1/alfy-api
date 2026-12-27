@@ -24,14 +24,14 @@ import java.util.Iterator;
 public class ImageOptimizationService {
 
     /** 超过该体积才压缩，小图保持原样避免无谓的画质损失。 */
-    static final long MIN_BYTES_TO_OPTIMIZE = 500L * 1024;
+    static final long MIN_BYTES_TO_OPTIMIZE = 200L * 1024;
     static final int MAX_EDGE = 1920;
-    static final float JPEG_QUALITY = 0.85f;
+    static final float JPEG_QUALITY = 0.82f;
 
     /**
      * 尝试压缩目标文件。返回 null 表示无需或无法优化，调用方保留原文件。
      * 成功时 target 已被压缩后的内容覆盖，返回结果携带新的 MIME 类型与扩展名
-     * （无透明通道的 PNG 会转为 JPEG）。
+     * （实质不透明的 PNG 会转为 JPEG，解决 RGBA 假透明照片无法压缩的问题）。
      */
     public OptimizedImage optimize(Path target, String contentType) {
         if (contentType == null
@@ -46,17 +46,17 @@ public class ImageOptimizationService {
             if (input == null) {
                 return null;
             }
-            BufferedImage scaled = scaleDown(input);
-            boolean hasAlpha = input.getColorModel().hasAlpha();
+            boolean opaque = isEffectivelyOpaque(input);
+            BufferedImage scaled = scaleDown(input, MAX_EDGE, !opaque);
 
             Path temporary = Files.createTempFile(target.getParent(), "optimize-", ".tmp");
             String newContentType;
             try {
-                if (hasAlpha) {
+                if (!opaque) {
                     ImageIO.write(scaled, "png", temporary.toFile());
                     newContentType = "image/png";
                 } else {
-                    writeJpeg(scaled, temporary);
+                    writeJpeg(scaled, temporary, JPEG_QUALITY);
                     newContentType = "image/jpeg";
                 }
                 long originalSize = Files.size(target);
@@ -75,16 +75,39 @@ public class ImageOptimizationService {
         }
     }
 
-    private static BufferedImage scaleDown(BufferedImage input) {
+    /**
+     * 检查图片像素是否实质完全不透明。
+     * 设计软件/截图导出的 PNG 经常携带全 255 的 Alpha 通道，仅看 ColorModel.hasAlpha()
+     * 会误判为透明图，导致几 MB 的照片无法转为 JPEG。
+     */
+    static boolean isEffectivelyOpaque(BufferedImage image) {
+        if (!image.getColorModel().hasAlpha()) {
+            return true;
+        }
+        int width = image.getWidth();
+        int height = image.getHeight();
+        int[] row = new int[width];
+        for (int y = 0; y < height; y++) {
+            image.getRGB(0, y, width, 1, row, 0, width);
+            for (int pixel : row) {
+                if ((pixel >>> 24) < 255) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    static BufferedImage scaleDown(BufferedImage input, int maxEdge, boolean preserveAlpha) {
         int width = input.getWidth();
         int height = input.getHeight();
-        if (Math.max(width, height) <= MAX_EDGE) {
+        if (Math.max(width, height) <= maxEdge) {
             return input;
         }
-        double scale = (double) MAX_EDGE / Math.max(width, height);
+        double scale = (double) maxEdge / Math.max(width, height);
         int targetWidth = Math.max(1, (int) Math.round(width * scale));
         int targetHeight = Math.max(1, (int) Math.round(height * scale));
-        int type = input.getColorModel().hasAlpha() ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
+        int type = preserveAlpha ? BufferedImage.TYPE_INT_ARGB : BufferedImage.TYPE_INT_RGB;
         BufferedImage output = new BufferedImage(targetWidth, targetHeight, type);
         Graphics2D graphics = output.createGraphics();
         try {
@@ -98,7 +121,7 @@ public class ImageOptimizationService {
         return output;
     }
 
-    private static void writeJpeg(BufferedImage image, Path target) throws IOException {
+    static void writeJpeg(BufferedImage image, Path target, float quality) throws IOException {
         BufferedImage rgb = image.getType() == BufferedImage.TYPE_INT_RGB
                 ? image
                 : new BufferedImage(image.getWidth(), image.getHeight(), BufferedImage.TYPE_INT_RGB);
@@ -117,7 +140,7 @@ public class ImageOptimizationService {
         ImageWriter writer = writers.next();
         ImageWriteParam param = writer.getDefaultWriteParam();
         param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
-        param.setCompressionQuality(JPEG_QUALITY);
+        param.setCompressionQuality(quality);
         try (OutputStream output = Files.newOutputStream(target);
              ImageOutputStream imageOutput = ImageIO.createImageOutputStream(output)) {
             writer.setOutput(imageOutput);
