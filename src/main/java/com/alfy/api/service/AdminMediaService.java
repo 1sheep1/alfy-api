@@ -276,6 +276,57 @@ public class AdminMediaService {
                             : "单个图片或文档不能超过 30MB"
             );
         }
+        validateFileSignature(file, contentType);
+    }
+
+    /** 校验文件头魔数，阻断伪造后缀/Content-Type 上传 HTML、SVG 或脚本文件。 */
+    private void validateFileSignature(MultipartFile file, String contentType) {
+        byte[] header = new byte[16];
+        int read;
+        try (InputStream input = file.getInputStream()) {
+            read = input.read(header);
+        } catch (IOException exception) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "无法读取上传文件内容");
+        }
+        if (read <= 0) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "上传文件内容为空");
+        }
+        boolean matched = switch (contentType) {
+            case "image/jpeg" -> read >= 3
+                    && (header[0] & 0xFF) == 0xFF
+                    && (header[1] & 0xFF) == 0xD8
+                    && (header[2] & 0xFF) == 0xFF;
+            case "image/png" -> read >= 8
+                    && (header[0] & 0xFF) == 0x89
+                    && header[1] == 'P' && header[2] == 'N' && header[3] == 'G'
+                    && (header[4] & 0xFF) == 0x0D && (header[5] & 0xFF) == 0x0A
+                    && (header[6] & 0xFF) == 0x1A && (header[7] & 0xFF) == 0x0A;
+            case "image/gif" -> read >= 6
+                    && header[0] == 'G' && header[1] == 'I' && header[2] == 'F'
+                    && header[3] == '8' && (header[4] == '7' || header[4] == '9') && header[5] == 'a';
+            case "image/webp" -> read >= 12
+                    && header[0] == 'R' && header[1] == 'I' && header[2] == 'F' && header[3] == 'F'
+                    && header[8] == 'W' && header[9] == 'E' && header[10] == 'B' && header[11] == 'P';
+            case "application/pdf" -> read >= 5
+                    && header[0] == '%' && header[1] == 'P' && header[2] == 'D'
+                    && header[3] == 'F' && header[4] == '-';
+            default -> !looksLikeMarkupOrScript(header, read);
+        };
+        if (!matched) {
+            throw new BusinessException(ErrorCode.BAD_REQUEST, "文件内容与声明格式不匹配，请检查文件是否损坏或被篡改");
+        }
+    }
+
+    private static boolean looksLikeMarkupOrScript(byte[] header, int length) {
+        String prefix = new String(header, 0, length, java.nio.charset.StandardCharsets.ISO_8859_1)
+                .trim()
+                .toLowerCase(Locale.ROOT);
+        return prefix.startsWith("<html")
+                || prefix.startsWith("<!doc")
+                || prefix.startsWith("<svg")
+                || prefix.startsWith("<script")
+                || prefix.startsWith("<?xml")
+                || prefix.startsWith("<?php");
     }
 
     private static String contentTypeOf(MultipartFile file, String filename) {

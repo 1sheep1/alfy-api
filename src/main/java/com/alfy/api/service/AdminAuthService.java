@@ -12,6 +12,7 @@ import com.alfy.api.mapper.AdminUserMapper;
 import com.alfy.api.security.AdminPrincipal;
 import com.alfy.api.security.JwtTokenService;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.LambdaUpdateWrapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
@@ -51,8 +52,10 @@ public class AdminAuthService {
                 || !passwordEncoder.matches(request.password(), user.getPasswordHash())) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "用户名或密码错误");
         }
-        user.setLastLoginAt(LocalDateTime.now());
+        LocalDateTime now = LocalDateTime.now();
+        user.setLastLoginAt(now);
         adminUserMapper.updateById(user);
+        purgeExpiredTokens(now);
         operationLogService.record(user.getId(), "LOGIN", "ADMIN_USER", user.getId(), "后台登录成功");
         return issueTokens(user);
     }
@@ -60,19 +63,34 @@ public class AdminAuthService {
     @Transactional
     public AdminAuthResponse refresh(String rawRefreshToken) {
         String tokenHash = sha256(rawRefreshToken);
+        LocalDateTime now = LocalDateTime.now();
         AdminRefreshToken refreshToken = adminRefreshTokenMapper.selectOne(new LambdaQueryWrapper<AdminRefreshToken>()
                 .eq(AdminRefreshToken::getTokenHash, tokenHash));
         if (refreshToken == null || refreshToken.getRevokedAt() != null
-                || !refreshToken.getExpiresAt().isAfter(LocalDateTime.now())) {
+                || !refreshToken.getExpiresAt().isAfter(now)) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌无效或已过期");
         }
         AdminUser user = adminUserMapper.selectById(refreshToken.getUserId());
         if (user == null || user.getStatus() == null || user.getStatus() != 1) {
             throw new BusinessException(ErrorCode.UNAUTHORIZED, "管理员账号不可用");
         }
-        refreshToken.setRevokedAt(LocalDateTime.now());
-        adminRefreshTokenMapper.updateById(refreshToken);
+        // 使用条件更新原子撤销旧令牌，防止并发刷新请求重复消费同一 refresh token。
+        int revoked = adminRefreshTokenMapper.update(null, new LambdaUpdateWrapper<AdminRefreshToken>()
+                .eq(AdminRefreshToken::getId, refreshToken.getId())
+                .isNull(AdminRefreshToken::getRevokedAt)
+                .set(AdminRefreshToken::getRevokedAt, now));
+        if (revoked != 1) {
+            throw new BusinessException(ErrorCode.UNAUTHORIZED, "刷新令牌已被使用，请重新登录");
+        }
         return issueTokens(user);
+    }
+
+    private void purgeExpiredTokens(LocalDateTime now) {
+        LocalDateTime cutoff = now.minusDays(30);
+        adminRefreshTokenMapper.delete(new LambdaQueryWrapper<AdminRefreshToken>()
+                .lt(AdminRefreshToken::getExpiresAt, cutoff)
+                .or()
+                .lt(AdminRefreshToken::getRevokedAt, cutoff));
     }
 
     @Transactional

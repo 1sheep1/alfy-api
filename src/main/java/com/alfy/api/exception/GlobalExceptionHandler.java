@@ -96,7 +96,7 @@ public class GlobalExceptionHandler {
     public ResponseEntity<ApiResponse<Void>> handleMaxUploadSizeExceeded(
             MaxUploadSizeExceededException exception
     ) {
-        return failure(ErrorCode.PAYLOAD_TOO_LARGE, "单个文件不能超过 30MB");
+        return failure(ErrorCode.PAYLOAD_TOO_LARGE, "上传文件大小超出限制（图片/文档不超过 30MB，视频不超过 200MB）");
     }
 
     @ExceptionHandler(Exception.class)
