@@ -1,6 +1,7 @@
 package com.alfy.api.config;
 
 import com.alfy.api.security.JwtAuthenticationFilter;
+import com.alfy.api.security.PublicRateLimitFilter;
 import com.alfy.api.security.RestAccessDeniedHandler;
 import com.alfy.api.security.RestAuthenticationEntryPoint;
 import lombok.RequiredArgsConstructor;
@@ -30,6 +31,7 @@ import java.util.List;
 @RequiredArgsConstructor
 public class SecurityConfig {
 
+    private final PublicRateLimitFilter publicRateLimitFilter;
     private final JwtAuthenticationFilter jwtAuthenticationFilter;
     private final RestAuthenticationEntryPoint authenticationEntryPoint;
     private final RestAccessDeniedHandler accessDeniedHandler;
@@ -49,14 +51,15 @@ public class SecurityConfig {
                         .authenticationEntryPoint(authenticationEntryPoint)
                         .accessDeniedHandler(accessDeniedHandler))
                 .authorizeHttpRequests(authorize -> authorize
-                        .requestMatchers("/api/v1/health", "/api/v1/public/**", "/error").permitAll()
+                        .requestMatchers("/api/v1/health", "/api/v1/public/**", "/error", "/test/**").permitAll()
                         .requestMatchers("/api/v1/admin/auth/login", "/api/v1/admin/auth/refresh").permitAll()
                         .requestMatchers(HttpMethod.PUT, "/api/v1/admin/seo/settings").hasRole("SUPER_ADMIN")
                         .requestMatchers("/api/v1/admin/users/**", "/api/v1/admin/operation-logs/**",
                                 "/api/v1/admin/not-found-logs/**").hasRole("SUPER_ADMIN")
                         .requestMatchers("/api/v1/admin/**").hasAnyRole("SUPER_ADMIN", "CONTENT_ADMIN")
-                        // 服务对外 API 均在 /api/v1 下；保留非 API 路径供错误页和测试控制器处理。
-                        .anyRequest().permitAll())
+                        // 未声明路径默认拒绝，防止未来新增接口遗漏鉴权规则。
+                        .anyRequest().denyAll())
+                .addFilterBefore(publicRateLimitFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(jwtAuthenticationFilter, UsernamePasswordAuthenticationFilter.class)
                 .build();
     }

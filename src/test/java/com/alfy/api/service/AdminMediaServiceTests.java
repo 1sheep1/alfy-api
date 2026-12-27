@@ -75,11 +75,12 @@ class AdminMediaServiceTests {
         MediaAsset media = image(11L, "2026-07-29/original.jpg");
         when(mediaAssetMapper.selectById(11L)).thenReturn(media);
         when(mediaAssetMapper.updateById(any(MediaAsset.class))).thenReturn(1);
+        byte[] pngHeader = new byte[]{(byte) 0x89, 'P', 'N', 'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0};
         MockMultipartFile replacement = new MockMultipartFile(
                 "file",
                 "replacement.png",
                 "image/png",
-                "new image".getBytes()
+                pngHeader
         );
 
         var response = service.update(11L, replacement, null, "", PRINCIPAL);
@@ -90,7 +91,7 @@ class AdminMediaServiceTests {
         assertThat(oldFile).doesNotExist();
         assertThat(storageRoot.resolve(media.getStorageKey()))
                 .exists()
-                .hasBinaryContent("new image".getBytes());
+                .hasBinaryContent(pngHeader);
     }
 
     @Test
@@ -122,7 +123,7 @@ class AdminMediaServiceTests {
                 "file",
                 "manual.pdf",
                 "application/pdf",
-                "pdf".getBytes()
+                "%PDF-1.7 mock".getBytes()
         );
 
         assertThatThrownBy(
@@ -168,6 +169,24 @@ class AdminMediaServiceTests {
         assertThat(storedFile).doesNotExist();
         verify(operationLogService)
                 .record(1L, "DELETE", "MEDIA", 14L, "删除素材 image.jpg");
+    }
+
+    @Test
+    void rejectsSpoofedHtmlDisguisedAsPng() {
+        MockMultipartFile fakePng = new MockMultipartFile(
+                "file",
+                "evil.png",
+                "image/png",
+                "<html><script>alert(1)</script></html>".getBytes()
+        );
+
+        assertThatThrownBy(() -> service.upload(fakePng, "fake", PRINCIPAL))
+                .isInstanceOfSatisfying(
+                        BusinessException.class,
+                        exception -> assertThat(exception.getErrorCode())
+                                .isEqualTo(ErrorCode.BAD_REQUEST)
+                )
+                .hasMessageContaining("文件内容与声明格式不匹配");
     }
 
     private MediaAsset image(Long id, String storageKey) {

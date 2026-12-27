@@ -59,7 +59,7 @@ class GlobalExceptionHandlerTests {
                 .andExpect(status().isPayloadTooLarge())
                 .andExpect(content().contentTypeCompatibleWith(MediaType.APPLICATION_JSON))
                 .andExpect(jsonPath("$.code").value(ErrorCode.PAYLOAD_TOO_LARGE.getCode()))
-                .andExpect(jsonPath("$.message").value("单个文件不能超过 30MB"))
+                .andExpect(jsonPath("$.message").value("上传文件大小超出限制（图片/文档不超过 30MB，视频不超过 200MB）"))
                 .andExpect(jsonPath("$.data").value(nullValue()));
     }
 
